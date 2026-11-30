@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Release management · ISycle</title>
+<link rel="stylesheet" href="/releases.css" />
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="app-header">
+  <div class="app-header__inner">
+    <a class="brand" href="/" aria-label="ISycle home">
+      <img src="/assets/deloitte-logo.png" alt="Deloitte" width="84" height="20" />
+      <span class="brand__divider" aria-hidden="true"></span>
+      <span class="brand__product">ISycle</span>
+    </a>
+    <div class="app-header__actions">
+      <button class="icon-button" type="button" aria-label="Notifications">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0-6 6v4.1l-1.6 3.2a1 1 0 0 0 .9 1.5h13.4a1 1 0 0 0 .9-1.5L18 13.1V9a6 6 0 0 0-6-6Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M9.8 20a2.4 2.4 0 0 0 4.4 0" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+      </button>
+      <div class="account">
+        <button class="avatar" type="button" id="accountButton"
+                aria-haspopup="true" aria-expanded="false" aria-controls="accountMenu">
+          LA
+        </button>
+        <div class="menu" id="accountMenu" role="menu" aria-label="View as role" hidden>
+          <p class="menu__label">View as</p>
+          <button type="button" class="menu__item" role="menuitemradio" data-role="po">PO</button>
+          <button type="button" class="menu__item" role="menuitemradio" data-role="admin">Workspace admin</button>
+          <button type="button" class="menu__item" role="menuitemradio" data-role="viewer">Viewer (read only)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <div class="breadcrumbs__inner">
+    <ol class="breadcrumbs__list">
+      <li>
+        <a class="home" href="/" aria-label="Workspaces">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
+            <path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1v-9.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+          </svg>
+        </a>
+      </li>
+      <li><a href="#">Workspace_Name_1</a></li>
+      <li aria-current="page">Release management</li>
+    </ol>
+    <div class="breadcrumbs__meta">
+      <span class="project-chip">
+        <img src="/assets/azure-sync.png" alt="" width="14" height="17" />
+        Enterprise Conscious Code
+      </span>
+      <span class="breadcrumbs__divider" aria-hidden="true"></span>
+      <div class="avatar-stack" aria-label="Workspace members: SJ, MC, AR and 4 more">
+        <span class="avatar-stack__item">SJ</span>
+        <span class="avatar-stack__item">MC</span>
+        <span class="avatar-stack__item">AR</span>
+        <span class="avatar-stack__item">+4</span>
+      </div>
+    </div>
+  </div>
+</nav>
+
+<main id="main" class="page">
+  <section id="listView" aria-labelledby="listTitle">
+    <div class="page-title">
+      <h1 id="listTitle">Release management</h1>
+    </div>
+
+    <div class="toolbar">
+      <div class="search">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.6" stroke="currentColor" stroke-width="1.4"/>
+          <path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+        </svg>
+        <input id="searchInput" type="search" placeholder="Search" aria-label="Search releases" autocomplete="off" />
+      </div>
+      <button class="button button--primary" type="button" id="createButton">Create release</button>
+    </div>
+
+    <div class="table-wrap">
+      <table class="release-table" aria-describedby="tableCaption">
+        <caption id="tableCaption" class="visually-hidden">Releases in this workspace</caption>
+        <colgroup>
+          <col />
+          <col class="col-status" />
+          <col class="col-date" />
+          <col class="col-stories" />
+          <col class="col-actions" />
+        </colgroup>
+        <thead>
+          <tr>
+            <th scope="col"><span class="th">Name<svg class="filter-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 3h12l-4.6 5.4V13l-2.8 1V8.4L2 3Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg></span></th>
+            <th scope="col"><span class="th">Status<svg class="filter-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 3h12l-4.6 5.4V13l-2.8 1V8.4L2 3Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg></span></th>
+            <th scope="col"><span class="th">Release date<svg class="filter-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 3h12l-4.6 5.4V13l-2.8 1V8.4L2 3Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg></span></th>
+            <th scope="col"><span class="th">User stories<svg class="filter-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 3h12l-4.6 5.4V13l-2.8 1V8.4L2 3Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg></span></th>
+            <th scope="col"><span class="th">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody id="releaseRows"></tbody>
+      </table>
+    </div>
+    <p class="empty-state" id="emptyState" hidden></p>
+    <p class="loading-state" id="loadingState">Loading releases…</p>
+  </section>
+
+  <section id="detailView" aria-labelledby="detailName" hidden>
+    <a class="back-link" href="/releases" id="backLink">
+      <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+        <path d="M13 8H3m0 0 4-4M3 8l4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      Back to releases
+    </a>
+
+    <div class="detail-head">
+      <div>
+        <h1 id="detailName" class="detail-title"></h1>
+        <p class="detail-meta">
+          <span class="status-pill" id="detailStatus"></span>
+          <span id="detailDate"></span>
+          <span class="detail-meta__dot" aria-hidden="true">•</span>
+          <span id="detailStoryCount"></span>
+        </p>
+      </div>
+      <button class="button button--danger-outline" type="button" id="detailDelete">Delete release</button>
+    </div>
+
+    <div class="panel">
+      <div class="panel__head">
+        <h2>Sprints</h2>
+        <span class="panel__hint" id="sprintHint"></span>
+      </div>
+      <ul class="sprint-list" id="sprintList"></ul>
+      <div class="sprint-add" id="sprintAdd">
+        <label class="visually-hidden" for="sprintSelect">Add a sprint</label>
+        <select id="sprintSelect"></select>
+        <button class="button button--secondary" type="button" id="addSprintButton">Add sprint</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel__head">
+        <h2>User stories</h2>
+        <span class="panel__hint" id="storyHint"></span>
+      </div>
+      <div class="table-wrap">
+        <table class="story-table">
+          <thead>
+            <tr>
+              <th scope="col">ID</th>
+              <th scope="col">Title</th>
+              <th scope="col">Sprint</th>
+              <th scope="col">State</th>
+            </tr>
+          </thead>
+          <tbody id="storyRows"></tbody>
+        </table>
+      </div>
+      <p class="empty-state" id="storyEmpty" hidden>No user stories are linked to this release yet.</p>
+    </div>
+
+    <div class="panel">
+      <div class="panel__head">
+        <h2>Release notes</h2>
+        <button class="button button--primary" type="button" id="notesButton">Generate release notes</button>
+      </div>
+      <p class="panel__hint" id="notesHint">Release notes include the closed user stories from the sprints in this release.</p>
+      <div class="notes-actions" id="notesActions" hidden>
+        <pre class="notes" id="notesOutput" tabindex="0"></pre>
+        <button class="button button--secondary" type="button" id="copyNotesButton">Copy notes</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<dialog class="modal" id="createDialog" aria-labelledby="createTitle">
+  <form id="createForm" novalidate>
+    <header class="modal__head">
+      <h2 id="createTitle">Create release</h2>
+      <button class="icon-button" type="button" data-close aria-label="Close dialog">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m3 3 10 10M13 3 3 13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
+    </header>
+    <div class="modal__body">
+      <div class="field">
+        <label for="releaseName">Release name <span class="required" aria-hidden="true">*</span></label>
+        <input id="releaseName" name="name" maxlength="120" autocomplete="off" required
+               aria-describedby="nameError" />
+        <p class="field-error" id="nameError" hidden></p>
+      </div>
+      <div class="field">
+        <label for="releaseStatus">Status <span class="required" aria-hidden="true">*</span></label>
+        <select id="releaseStatus" name="status" required aria-describedby="statusError">
+          <option value="Draft" selected>Draft</option>
+          <option value="Active">Active</option>
+          <option value="Shipped">Shipped</option>
+        </select>
+        <p class="field-error" id="statusError" hidden></p>
+      </div>
+      <div class="field">
+        <label for="releaseDate">Target date <span class="required" aria-hidden="true">*</span></label>
+        <input id="releaseDate" name="target_date" type="date" required aria-describedby="dateHint dateError" />
+        <p class="field-hint" id="dateHint">Today or later.</p>
+        <p class="field-error" id="dateError" hidden></p>
+      </div>
+      <p class="form-error" id="formError" role="alert" hidden></p>
+    </div>
+    <footer class="modal__foot">
+      <button class="button button--secondary" type="button" data-close>Cancel</button>
+      <button class="button button--primary" type="submit" id="createSubmit">Create release</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="modal modal--sm" id="confirmDialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+  <form id="confirmForm" method="dialog">
+    <header class="modal__head">
+      <h2 id="confirmTitle">Are you sure?</h2>
+    </header>
+    <div class="modal__body">
+      <p class="confirm-message" id="confirmMessage"></p>
+    </div>
+    <footer class="modal__foot">
+      <button class="button button--secondary" type="button" value="cancel" data-close>Cancel</button>
+      <button class="button button--danger" type="submit" value="confirm" id="confirmAction">Delete release</button>
+    </footer>
+  </form>
+</dialog>
+
+<div class="toast-stack" id="toasts" role="status" aria-live="polite"></div>
+
+<script src="/releases.js"></script>
+</body>
+</html>

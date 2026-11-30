@@ -17,6 +17,9 @@
           border-radius: 14px; padding: 28px; box-shadow: 0 12px 40px rgba(0,0,0,.35); }
   h1 { margin: 0 0 4px; font-size: 20px; }
   p.sub { margin: 0 0 22px; color: #98a2b3; font-size: 13px; }
+  p.sub--link { margin-top: -14px; }
+  p.sub--link a { font-weight: 600; text-decoration: none; }
+  p.sub--link a:hover { text-decoration: underline; }
   label { display: block; margin: 14px 0 6px; font-size: 12px; color: #98a2b3;
           text-transform: uppercase; letter-spacing: .04em; }
   input, textarea {
@@ -48,6 +51,7 @@
   <main class="card">
     <h1>Button to Pull Request</h1>
     <p class="sub">Pressing the button starts an OpenHands Cloud run against your repo and reports the PR back here.</p>
+    <p class="sub sub--link"><a href="/releases">Open Release management →</a></p>
 
     <label for="repo">Repository (owner/name)</label>
     <input id="repo" placeholder="octocat/hello-world" autocomplete="off" />
