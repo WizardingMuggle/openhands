@@ -13,6 +13,7 @@ Environment:
   GITHUB_TOKEN        GitHub token the agent uses to clone/push. Optional but
                       strongly recommended for private repos.
   CLOUD_BASE          Default: https://app.all-hands.dev
+  BRIDGE_HOST         Default: 127.0.0.1
   BRIDGE_PORT         Default: 8765
 """
 
@@ -31,17 +32,39 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
+
+from releases import (
+    ForbiddenError,
+    NotFoundError,
+    ReleaseError,
+    Workspace,
+    can_manage,
+)
 
 HERE = Path(__file__).resolve().parent
 
 CLOUD_BASE = os.environ.get("CLOUD_BASE", "https://app.all-hands.dev").rstrip("/")
 API_KEY = os.environ.get("OPENHANDS_API_KEY") or os.environ.get("OPENHANDS_CLOUD_API_KEY") or ""
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
+HOST = os.environ.get("BRIDGE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("BRIDGE_PORT", "8765"))
 
 # Conversations are one-shot per button press. State lives in memory.
 RUNS: dict[str, dict] = {}
 RUNS_LOCK = threading.Lock()
+
+# Release management state for the ISycle workspace, also in memory.
+WORKSPACE = Workspace()
+
+STATIC_FILES = {
+    "/releases": ("releases.html", "text/html; charset=utf-8"),
+    "/releases.html": ("releases.html", "text/html; charset=utf-8"),
+    "/releases.css": ("releases.css", "text/css; charset=utf-8"),
+    "/releases.js": ("releases.js", "application/javascript; charset=utf-8"),
+    "/assets/deloitte-logo.png": ("assets/deloitte-logo.png", "image/png"),
+    "/assets/azure-sync.png": ("assets/azure-sync.png", "image/png"),
+}
 
 PR_PATTERNS = [
     re.compile(r"https?://github\.com/[\w.-]+/[\w.-]+/pull/\d+"),
@@ -276,12 +299,48 @@ class Handler(BaseHTTPRequestHandler):
     def _send_json(self, code: int, obj: dict) -> None:
         self._send(code, "application/json", json.dumps(obj).encode())
 
-    def do_GET(self):  # noqa: N802
-        if self.path in ("/", "/index.html"):
-            html = (HERE / "index.html").read_bytes()
-            self._send(200, "text/html; charset=utf-8", html)
+    def _role(self) -> str:
+        return (self.headers.get("X-ISycle-Role") or "po").strip().lower()
+
+    def _require_manager(self, action: str) -> None:
+        if not can_manage(self._role()):
+            raise ForbiddenError(f"Only a PO or workspace admin can {action}.")
+
+    def _read_json(self) -> dict | None:
+        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            payload = json.loads(self.rfile.read(length) or b"{}")
+        except json.JSONDecodeError:
+            self._send_json(400, {"error": "invalid JSON body"})
+            return None
+        return payload if isinstance(payload, dict) else {}
+
+    def _send_api_error(self, exc: Exception) -> None:
+        if isinstance(exc, ForbiddenError):
+            self._send_json(403, {"error": str(exc)})
+        elif isinstance(exc, NotFoundError):
+            self._send_json(404, {"error": str(exc)})
+        elif isinstance(exc, ReleaseError):
+            self._send_json(400, {"error": str(exc), "field": exc.field})
+        else:
+            self._send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+
+    def _serve_static(self, filename: str, content_type: str) -> None:
+        path = HERE / filename
+        if not path.is_file():
+            self._send_json(404, {"error": "not found"})
             return
-        if self.path == "/api/health":
+        self._send(200, content_type, path.read_bytes())
+
+    def do_GET(self):  # noqa: N802
+        path = urlparse(self.path).path
+        if path in ("/", "/index.html"):
+            self._serve_static("index.html", "text/html; charset=utf-8")
+            return
+        if path in STATIC_FILES:
+            self._serve_static(*STATIC_FILES[path])
+            return
+        if path == "/api/health":
             self._send_json(
                 200,
                 {
@@ -291,25 +350,103 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
             return
-        if self.path.startswith("/api/status/"):
-            run_id = self.path.rsplit("/", 1)[-1]
+        if path.startswith("/api/status/"):
+            run_id = path.rsplit("/", 1)[-1]
             state = get_state(run_id)
             if state is None:
                 self._send_json(404, {"error": "unknown run"})
             else:
                 self._send_json(200, state)
             return
+        try:
+            if path == "/api/releases":
+                role = self._role()
+                self._send_json(
+                    200,
+                    {
+                        "items": WORKSPACE.list_releases(),
+                        "role": role,
+                        "can_manage": can_manage(role),
+                    },
+                )
+                return
+            match = re.fullmatch(r"/api/releases/([\w-]+)", path)
+            if match:
+                self._send_json(200, WORKSPACE.get_release(match.group(1)))
+                return
+            match = re.fullmatch(r"/api/releases/([\w-]+)/notes", path)
+            if match:
+                self._send_json(200, WORKSPACE.generate_notes(match.group(1)))
+                return
+            if path == "/api/sprints":
+                self._send_json(200, {"items": WORKSPACE.list_sprints()})
+                return
+        except (ReleaseError, NotFoundError, ForbiddenError) as exc:
+            self._send_api_error(exc)
+            return
         self._send_json(404, {"error": "not found"})
 
     def do_POST(self):  # noqa: N802
-        if self.path != "/api/run":
+        path = urlparse(self.path).path
+        if path == "/api/run":
+            self._handle_run()
+            return
+        if not (
+            path == "/api/releases"
+            or re.fullmatch(r"/api/releases/([\w-]+)/sprints", path)
+        ):
             self._send_json(404, {"error": "not found"})
             return
-        length = int(self.headers.get("Content-Length", "0"))
+        payload = self._read_json()
+        if payload is None:
+            return
         try:
-            payload = json.loads(self.rfile.read(length) or b"{}")
-        except json.JSONDecodeError:
-            self._send_json(400, {"error": "invalid JSON body"})
+            if path == "/api/releases":
+                self._require_manager("create releases")
+                release = WORKSPACE.create_release(
+                    payload.get("name"),
+                    payload.get("status"),
+                    payload.get("target_date"),
+                )
+                self._send_json(201, release)
+                return
+            match = re.fullmatch(r"/api/releases/([\w-]+)/sprints", path)
+            if match:
+                self._require_manager("add sprints to a release")
+                release = WORKSPACE.add_sprint(
+                    match.group(1), payload.get("sprint_id")
+                )
+                self._send_json(200, release)
+                return
+        except (ReleaseError, NotFoundError, ForbiddenError) as exc:
+            self._send_api_error(exc)
+            return
+        self._send_json(404, {"error": "not found"})
+
+    def do_DELETE(self):  # noqa: N802
+        path = urlparse(self.path).path
+        try:
+            match = re.fullmatch(r"/api/releases/([\w-]+)", path)
+            if match:
+                self._require_manager("delete releases")
+                self._send_json(200, WORKSPACE.delete_release(match.group(1)))
+                return
+            match = re.fullmatch(
+                r"/api/releases/([\w-]+)/sprints/([\w-]+)", path
+            )
+            if match:
+                self._require_manager("remove sprints from a release")
+                release = WORKSPACE.remove_sprint(match.group(1), match.group(2))
+                self._send_json(200, release)
+                return
+        except (ReleaseError, NotFoundError, ForbiddenError) as exc:
+            self._send_api_error(exc)
+            return
+        self._send_json(404, {"error": "not found"})
+
+    def _handle_run(self) -> None:
+        payload = self._read_json()
+        if payload is None:
             return
 
         repo = (payload.get("repo") or "").strip()
@@ -349,7 +486,7 @@ def main() -> None:
             "         export OPENHANDS_API_KEY=... then restart.",
             file=sys.stderr,
         )
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"Bridge running at http://localhost:{PORT}")
     print(f"Cloud API base: {CLOUD_BASE}")
     print(f"GitHub token forwarded to sandbox: {bool(GITHUB_TOKEN)}")

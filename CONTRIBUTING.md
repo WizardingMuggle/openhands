@@ -43,6 +43,7 @@ Then open <http://localhost:8765>. Useful environment variables:
 | `OPENHANDS_API_KEY` | (unset)                      | Authenticates the bridge to OpenHands Cloud.|
 | `GITHUB_TOKEN`      | (unset)                      | Forwarded to the sandbox for private repos. |
 | `CLOUD_BASE`        | `https://app.all-hands.dev`  | Overrides the Cloud URL.                    |
+| `BRIDGE_HOST`       | `127.0.0.1`                  | Overrides the bind address.                 |
 | `BRIDGE_PORT`       | `8765`                       | Overrides the local port.                   |
 
 Check that the bridge is up and configured without spending money:
@@ -53,12 +54,19 @@ curl -s http://localhost:8765/api/health
 
 ## Tests and checks
 
-There is no test suite yet. Run these checks before opening a pull request.
+Run the standard-library test suite before opening a pull request. It covers
+release validation, sprint linking, release note rules and the HTTP API:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+Then run the offline checks.
 
 Byte-compile the Python sources to catch syntax errors:
 
 ```bash
-python3 -m compileall -q server.py
+python3 -m compileall -q server.py releases.py tests
 ```
 
 Verify the module imports cleanly and the helpers behave as expected:
@@ -86,7 +94,19 @@ Smoke-test the HTTP surface without hitting the Cloud API:
 python3 server.py &            # note the PID
 curl -s http://localhost:8765/api/health
 curl -s http://localhost:8765/api/status/unknown   # expect 404 {"error":"unknown run"}
+curl -s http://localhost:8765/api/releases          # expect seeded releases
+curl -s http://localhost:8765/releases | head -1    # expect the HTML page
 kill %1
+```
+
+Release writes need a PO or workspace admin role. Without the header the bridge
+assumes `po`; pass `X-ISycle-Role: viewer` to confirm a read-only request is
+rejected:
+
+```bash
+curl -s -X POST http://localhost:8765/api/releases \
+  -H 'Content-Type: application/json' -H 'X-ISycle-Role: viewer' \
+  -d '{"name":"x","status":"Draft","target_date":"2030-01-01"}'   # expect 403
 ```
 
 If you change request parsing, also confirm validation still rejects bad input:
@@ -103,8 +123,10 @@ curl -s -X POST http://localhost:8765/api/run \
 - Keep functions small and typed where it helps; use `from __future__ import annotations`.
 - Keep comments for non-obvious intent, not for restating the code.
 - Match the existing formatting: 4-space indentation and a soft 88-column limit.
-- Prefer plain functions and explicit state over abstractions. The whole bridge is
-  three files, and it should stay easy to read in one sitting.
+- Prefer plain functions and explicit state over abstractions. Keep the bridge
+  and the release module small enough to read in one sitting.
+- Release rules live in `releases.py`; keep HTTP parsing in `server.py` and UI
+  behaviour in `releases.js` so each file has one job.
 
 ## Submitting changes
 
