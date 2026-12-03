@@ -19,6 +19,11 @@ Environment:
   NIGHTLY_PATROL      Optional JSON enabling the nightly PR patrol (#12), e.g.
                       {"provider": "github", "repo": "owner/name", "hour": 2}
                       Starts one patrol run per day at the given local hour.
+  OTP_DEV_MODE        Set to 1 to return the one-time login code in the
+                      /api/auth/request-otp response (demos and tests). The code
+                      is always printed to this console.
+  OTP_TTL_SECONDS     Lifetime of a one-time code. Default: 300.
+  SESSION_TTL_SECONDS Lifetime of a login session. Default: 43200 (12 hours).
 
 Per run the page can override the token for the selected provider; the value is
 forwarded to the sandbox and never stored or logged by the bridge.
@@ -27,9 +32,12 @@ forwarded to the sandbox and never stored or logged by the bridge.
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import ssl
 import sys
 import threading
@@ -52,6 +60,23 @@ PORT = int(os.environ.get("BRIDGE_PORT", "8765"))
 # Feature #12 (POC): optional nightly PR-patrol schedule, see NIGHTLY_PATROL in
 # the module docstring. Checked every 10 minutes by nightly_patrol_loop().
 NIGHTLY_PATROL = os.environ.get("NIGHTLY_PATROL", "")
+
+# --- One-time-code login ---------------------------------------------------
+# The page requires a signed-in session before it can start runs or list
+# branches. Signing in is a two-step email flow: request a code, then exchange
+# the code for a session cookie. Codes are stored hashed, single use, and
+# expire quickly. There is no email provider in this local bridge, so the code
+# is printed to the console by default; set OTP_DEV_MODE=1 to also return it in
+# the response body for demos and tests.
+OTP_TTL_SECONDS = int(os.environ.get("OTP_TTL_SECONDS", "300"))
+OTP_MAX_ATTEMPTS = int(os.environ.get("OTP_MAX_ATTEMPTS", "5"))
+OTP_RESEND_COOLDOWN = int(os.environ.get("OTP_RESEND_COOLDOWN", "30"))
+OTP_WINDOW_SECONDS = int(os.environ.get("OTP_WINDOW_SECONDS", "600"))
+OTP_MAX_PER_WINDOW = int(os.environ.get("OTP_MAX_PER_WINDOW", "5"))
+SESSION_TTL_SECONDS = int(os.environ.get("SESSION_TTL_SECONDS", str(12 * 60 * 60)))
+SESSION_COOKIE = "ohb_session"
+OTP_DEV_MODE = os.environ.get("OTP_DEV_MODE", "").strip().lower() not in ("", "0", "false", "no")
+EMAIL_PATTERN = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 # Providers the bridge knows how to talk to. GitHub is the default so existing
 # callers keep working without sending a provider field.
@@ -801,27 +826,216 @@ def nightly_patrol_loop() -> None:
         time.sleep(600)
 
 
+class AuthError(RuntimeError):
+    """A login request that cannot be served; `status` is the HTTP status."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+# challenge_id -> {email, code_hash, expires_at, attempts}
+OTP_CHALLENGES: dict[str, dict] = {}
+# session token -> {email, expires_at}
+SESSIONS: dict[str, dict] = {}
+# email -> recent request timestamps, for the resend cooldown and hourly cap
+OTP_REQUESTS: dict[str, list[float]] = {}
+AUTH_LOCK = threading.Lock()
+# Salts the code hashes so a leaked in-memory digest is not directly usable.
+OTP_SECRET = secrets.token_bytes(32)
+
+
+def normalize_email(value: str) -> str:
+    email = (value or "").strip().lower()
+    if not EMAIL_PATTERN.fullmatch(email):
+        raise AuthError(400, "a valid email address is required")
+    return email
+
+
+def _hash_code(challenge_id: str, code: str) -> str:
+    return hmac.new(
+        OTP_SECRET, f"{challenge_id}:{code}".encode(), hashlib.sha256
+    ).hexdigest()
+
+
+def _generate_otp() -> str:
+    """Return a random six-digit code. Tests patch this for a fixed value."""
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def _deliver_otp(email: str, code: str) -> None:
+    """Hand the code to the user. The local bridge has no mail provider."""
+    ttl_minutes = max(1, OTP_TTL_SECONDS // 60)
+    sys.stderr.write(
+        f"\n[otp] login code for {email}: {code} (valid for {ttl_minutes} min)\n"
+    )
+    sys.stderr.flush()
+
+
+def request_otp(raw_email: str) -> dict:
+    email = normalize_email(raw_email)
+    now = time.time()
+    with AUTH_LOCK:
+        recent = [t for t in OTP_REQUESTS.get(email, []) if now - t < OTP_WINDOW_SECONDS]
+        if recent and now - recent[-1] < OTP_RESEND_COOLDOWN:
+            wait = int(OTP_RESEND_COOLDOWN - (now - recent[-1])) + 1
+            raise AuthError(429, f"wait {wait}s before requesting another code")
+        if len(recent) >= OTP_MAX_PER_WINDOW:
+            raise AuthError(429, "too many codes requested; try again later")
+        recent.append(now)
+        OTP_REQUESTS[email] = recent
+
+        # A new request supersedes any outstanding code for the same email.
+        for challenge_id in [k for k, v in OTP_CHALLENGES.items() if v["email"] == email]:
+            OTP_CHALLENGES.pop(challenge_id, None)
+
+        challenge_id = secrets.token_urlsafe(24)
+        code = _generate_otp()
+        OTP_CHALLENGES[challenge_id] = {
+            "email": email,
+            "code_hash": _hash_code(challenge_id, code),
+            "expires_at": now + OTP_TTL_SECONDS,
+            "attempts": 0,
+        }
+    _deliver_otp(email, code)
+    result = {
+        "challenge_id": challenge_id,
+        "email": email,
+        "expires_in": OTP_TTL_SECONDS,
+        "resend_after": OTP_RESEND_COOLDOWN,
+        "delivery": "console",
+    }
+    if OTP_DEV_MODE:
+        result["dev_code"] = code
+    return result
+
+
+def verify_otp(challenge_id: str, raw_code: str) -> tuple[str, str]:
+    """Return (session_token, email) for a valid code, raising AuthError otherwise."""
+    code = (raw_code or "").strip()
+    now = time.time()
+    with AUTH_LOCK:
+        challenge = OTP_CHALLENGES.get(challenge_id or "")
+        if challenge is None:
+            raise AuthError(401, "code is invalid or has expired")
+        if challenge["expires_at"] < now:
+            OTP_CHALLENGES.pop(challenge_id, None)
+            raise AuthError(401, "code is invalid or has expired")
+        if challenge["attempts"] >= OTP_MAX_ATTEMPTS:
+            OTP_CHALLENGES.pop(challenge_id, None)
+            raise AuthError(429, "too many incorrect attempts; request a new code")
+        if not hmac.compare_digest(challenge["code_hash"], _hash_code(challenge_id, code)):
+            challenge["attempts"] += 1
+            remaining = OTP_MAX_ATTEMPTS - challenge["attempts"]
+            if remaining <= 0:
+                OTP_CHALLENGES.pop(challenge_id, None)
+                raise AuthError(429, "too many incorrect attempts; request a new code")
+            raise AuthError(401, f"incorrect code ({remaining} attempt(s) left)")
+
+        OTP_CHALLENGES.pop(challenge_id, None)
+        email = challenge["email"]
+        token = secrets.token_urlsafe(32)
+        SESSIONS[token] = {"email": email, "expires_at": now + SESSION_TTL_SECONDS}
+        # Opportunistically drop expired sessions; the map is small.
+        for stale in [k for k, v in SESSIONS.items() if v["expires_at"] < now]:
+            SESSIONS.pop(stale, None)
+    return token, email
+
+
+def session_email(token: str) -> str | None:
+    if not token:
+        return None
+    with AUTH_LOCK:
+        session = SESSIONS.get(token)
+        if session is None:
+            return None
+        if session["expires_at"] < time.time():
+            SESSIONS.pop(token, None)
+            return None
+        return session["email"]
+
+
+def drop_session(token: str) -> None:
+    with AUTH_LOCK:
+        SESSIONS.pop(token or "", None)
+
+
+def session_cookie(token: str) -> str:
+    attrs = [
+        f"{SESSION_COOKIE}={token}",
+        "Path=/",
+        "HttpOnly",
+        "SameSite=Strict",
+        f"Max-Age={SESSION_TTL_SECONDS}",
+    ]
+    return "; ".join(attrs)
+
+
+def cleared_session_cookie() -> str:
+    return f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "OHBridge/1.0"
 
     def log_message(self, fmt, *args):  # keep the console readable
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
-    def _send(self, code: int, content_type: str, body: bytes) -> None:
+    def _send(
+        self,
+        code: int,
+        content_type: str,
+        body: bytes,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_json(self, code: int, obj: dict) -> None:
-        self._send(code, "application/json", json.dumps(obj).encode())
+    def _send_json(
+        self, code: int, obj: dict, headers: dict[str, str] | None = None
+    ) -> None:
+        self._send(code, "application/json", json.dumps(obj).encode(), headers)
+
+    def _session_token(self) -> str:
+        raw = self.headers.get("Cookie", "")
+        for part in raw.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == SESSION_COOKIE:
+                return value
+        return ""
+
+    def _current_email(self) -> str | None:
+        return session_email(self._session_token())
+
+    def _require_session(self) -> str | None:
+        """Return the signed-in email, or answer 401 and return None."""
+        email = self._current_email()
+        if email is None:
+            self._send_json(401, {"error": "sign in with a one-time code first"})
+        return email
 
     def do_GET(self):  # noqa: N802
         path = self.path.partition("?")[0]
         if path in ("/", "/index.html"):
             html = (HERE / "index.html").read_bytes()
             self._send(200, "text/html; charset=utf-8", html)
+            return
+        if path == "/api/auth/session":
+            email = self._current_email()
+            self._send_json(
+                200,
+                {
+                    "authenticated": email is not None,
+                    "email": email,
+                    "dev_mode": OTP_DEV_MODE,
+                },
+            )
             return
         if path == "/api/health":
             self._send_json(
@@ -835,6 +1049,8 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         if path.startswith("/api/status/"):
+            if self._require_session() is None:
+                return
             run_id = path.rsplit("/", 1)[-1]
             state = get_state(run_id)
             if state is None:
@@ -859,7 +1075,12 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"branches": branches})
 
     def do_POST(self):  # noqa: N802
-        if self.path not in ("/api/run", "/api/branches"):
+        auth_paths = (
+            "/api/auth/request-otp",
+            "/api/auth/verify-otp",
+            "/api/auth/logout",
+        )
+        if self.path not in ("/api/run", "/api/branches") + auth_paths:
             self._send_json(404, {"error": "not found"})
             return
         length = int(self.headers.get("Content-Length", "0"))
@@ -867,6 +1088,43 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length) or b"{}")
         except json.JSONDecodeError:
             self._send_json(400, {"error": "invalid JSON body"})
+            return
+        if not isinstance(payload, dict):
+            self._send_json(400, {"error": "invalid JSON body"})
+            return
+
+        if self.path == "/api/auth/request-otp":
+            try:
+                result = request_otp(payload.get("email") or "")
+            except AuthError as exc:
+                self._send_json(exc.status, {"error": str(exc)})
+                return
+            self._send_json(202, result)
+            return
+
+        if self.path == "/api/auth/verify-otp":
+            try:
+                token, email = verify_otp(
+                    payload.get("challenge_id") or "", payload.get("code") or ""
+                )
+            except AuthError as exc:
+                self._send_json(exc.status, {"error": str(exc)})
+                return
+            self._send_json(
+                200,
+                {"authenticated": True, "email": email},
+                {"Set-Cookie": session_cookie(token)},
+            )
+            return
+
+        if self.path == "/api/auth/logout":
+            drop_session(self._session_token())
+            self._send_json(
+                200, {"authenticated": False}, {"Set-Cookie": cleared_session_cookie()}
+            )
+            return
+
+        if self._require_session() is None:
             return
 
         if self.path == "/api/branches":
@@ -976,6 +1234,10 @@ def main() -> None:
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     print(f"Bridge running at http://localhost:{PORT}")
     print(f"Cloud API base: {CLOUD_BASE}")
+    print(
+        "Login: one-time code. Codes are printed to this console"
+        + (" and returned to the page (OTP_DEV_MODE=1)." if OTP_DEV_MODE else ".")
+    )
     configured = ", ".join(
         f"{p}={'yes' if PROVIDER_TOKENS.get(p) else 'no'}" for p in PROVIDERS
     )
