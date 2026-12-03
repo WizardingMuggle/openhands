@@ -50,11 +50,67 @@
             border-radius: 8px; font: 12px/1.5 ui-monospace, monospace; color: #cdd3dc;
             white-space: pre-wrap; overflow-wrap: anywhere; }
   code { background: #0f1319; padding: 2px 6px; border-radius: 6px; }
+  .topbar { display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+            margin-bottom: 18px; }
+  .topbar h1 { margin: 0; }
+  .topbar .who { color: #98a2b3; font-size: 12px; }
+  button.link-button {
+    width: auto; margin: 0; padding: 0; background: none; color: #7aa2ff;
+    font: inherit; font-size: 12px; font-weight: 600;
+  }
+  button.link-button:hover { text-decoration: underline; }
+  .otp-input { font: 20px/1.2 ui-monospace, monospace; letter-spacing: .5em;
+               text-align: center; padding-left: .5em; }
+  .notice { margin-top: 12px; padding: 10px 12px; border-radius: 8px; font-size: 13px;
+            background: #102033; border: 1px solid #24405f; color: #b7cdf5; }
+  .notice.err { background: #3a1517; border-color: #5a2024; color: #f87171; }
+  .notice:empty { display: none; }
+  .steps { color: #6b7280; font-size: 12px; margin: 0 0 8px; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
-  <main class="card">
-    <h1>Button to Pull Request</h1>
+  <main class="card" id="login-view" hidden>
+    <h1>Sign in</h1>
+    <p class="sub">Enter your email and we will send a six-digit one-time code.</p>
+
+    <form id="email-form" autocomplete="on">
+      <label for="login-email">Email</label>
+      <input id="login-email" type="email" name="email" placeholder="you@example.com"
+             autocomplete="email" required />
+      <button type="submit" id="send-code">Send code</button>
+    </form>
+
+    <form id="code-form" hidden>
+      <p class="steps">Step 2 of 2 · code sent to <strong id="code-email"></strong></p>
+      <label for="otp-code">One-time code</label>
+      <input id="otp-code" class="otp-input" type="text" inputmode="numeric"
+             autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"
+             placeholder="000000" required />
+      <button type="submit" id="verify-code">Verify and sign in</button>
+      <button type="button" class="secondary" id="resend-code" style="margin-top:10px;width:100%">
+        Resend code
+      </button>
+      <button type="button" class="link-button" id="change-email" style="margin-top:14px;display:block">
+        Use a different email
+      </button>
+    </form>
+
+    <div class="notice" id="login-notice" role="status" aria-live="polite"></div>
+    <p class="hint">
+      This local bridge has no mail server: the code is printed in the terminal
+      running <code>server.py</code>.
+    </p>
+  </main>
+
+  <main class="card" id="app-view" hidden>
+    <div class="topbar">
+      <h1>Button to Pull Request</h1>
+      <div class="who">
+        <span id="signed-in"></span>
+        <button type="button" class="link-button" id="sign-out">Sign out</button>
+      </div>
+    </div>
     <p class="sub">Pressing the button starts an OpenHands Cloud run against your repo and reports the PR back here.</p>
 
     <label for="provider">Git provider</label>
@@ -227,6 +283,10 @@ async function loadBranches() {
       body: JSON.stringify({ provider, repo, token: currentToken() }),
     });
     const data = await resp.json();
+    if (resp.status === 401) {
+      showLogin("Your session expired. Sign in again.");
+      return;
+    }
     if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
     renderBranches(data.branches || []);
   } catch (err) {
@@ -265,14 +325,24 @@ function render(run) {
 function poll(runId) {
   clearTimeout(pollTimer);
   fetch(`/api/status/${runId}`)
-    .then((r) => r.json())
+    .then((r) => {
+      if (r.status === 401) throw new Error("unauthorized");
+      return r.json();
+    })
     .then((run) => {
       render(run);
       const done = ["pr_found", "finished", "error", "timeout", "stuck", "stopped"].includes(run.status);
       if (!done) pollTimer = setTimeout(() => poll(runId), 3000);
       else $("go").disabled = false;
     })
-    .catch(() => { pollTimer = setTimeout(() => poll(runId), 5000); });
+    .catch((err) => {
+      if (err.message === "unauthorized") {
+        $("go").disabled = false;
+        showLogin("Your session expired. Sign in again.");
+        return;
+      }
+      pollTimer = setTimeout(() => poll(runId), 5000);
+    });
 }
 
 // Show which provider tokens the server already has from its environment,
@@ -296,7 +366,6 @@ async function loadHealth() {
 $("provider").addEventListener("change", applyProvider);
 $("load-branches").addEventListener("click", loadBranches);
 applyProvider();
-loadHealth();
 
 const TASK_SECTIONS = {
   user_story: "sec-story",
@@ -382,6 +451,10 @@ $("go").addEventListener("click", async () => {
       body: JSON.stringify(body),
     });
     const data = await resp.json();
+    if (resp.status === 401) {
+      showLogin("Your session expired. Sign in again.");
+      return;
+    }
     if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
     poll(data.run_id);
   } catch (err) {
@@ -389,6 +462,187 @@ $("go").addEventListener("click", async () => {
     $("go").disabled = false;
   }
 });
+
+// --- One-time-code login ---------------------------------------------------
+
+let challengeId = null;
+let resendTimer = null;
+
+function loginNotice(message, isError = false) {
+  const el = $("login-notice");
+  el.textContent = message || "";
+  el.className = isError ? "notice err" : "notice";
+}
+
+function showLogin(message) {
+  clearTimeout(pollTimer);
+  clearInterval(resendTimer);
+  $("app-view").hidden = true;
+  $("login-view").hidden = false;
+  $("status").innerHTML = "";
+  loginNotice(message || "");
+  $("login-email").focus();
+}
+
+function showApp(email) {
+  $("login-view").hidden = true;
+  $("app-view").hidden = false;
+  $("signed-in").textContent = email ? `Signed in as ${email}` : "";
+  loginNotice("");
+  loadHealth();
+}
+
+function resetToEmailStep() {
+  clearInterval(resendTimer);
+  challengeId = null;
+  $("code-form").hidden = true;
+  $("email-form").hidden = false;
+  $("otp-code").value = "";
+  $("send-code").disabled = false;
+  $("login-email").focus();
+}
+
+async function requestCode(email) {
+  const resp = await fetch("/api/auth/request-otp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email }),
+  });
+  const data = await resp.json();
+  if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+  return data;
+}
+
+function startResendCooldown(seconds) {
+  const btn = $("resend-code");
+  let left = Math.max(0, seconds | 0);
+  clearInterval(resendTimer);
+  const tick = () => {
+    if (left <= 0) {
+      clearInterval(resendTimer);
+      btn.disabled = false;
+      btn.textContent = "Resend code";
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = `Resend code in ${left}s`;
+    left -= 1;
+  };
+  tick();
+  resendTimer = setInterval(tick, 1000);
+}
+
+async function sendCode() {
+  const email = $("login-email").value.trim();
+  if (!email) {
+    loginNotice("Enter your email address first.", true);
+    return;
+  }
+  $("send-code").disabled = true;
+  loginNotice("Sending code...");
+  try {
+    const data = await requestCode(email);
+    challengeId = data.challenge_id;
+    $("code-email").textContent = data.email;
+    $("email-form").hidden = true;
+    $("code-form").hidden = false;
+    $("otp-code").value = "";
+    $("otp-code").focus();
+    const minutes = Math.max(1, Math.round((data.expires_in || 300) / 60));
+    if (data.dev_code) {
+      $("otp-code").value = data.dev_code;
+      loginNotice(`Development mode: code ${data.dev_code} (valid ${minutes} min).`);
+    } else {
+      loginNotice(`Code sent. It is valid for ${minutes} min and was printed in the bridge console.`);
+    }
+    startResendCooldown(data.resend_after || 30);
+  } catch (err) {
+    loginNotice(err.message, true);
+    $("send-code").disabled = false;
+  }
+}
+
+async function verifyCode() {
+  const code = $("otp-code").value.trim();
+  if (!/^\d{6}$/.test(code)) {
+    loginNotice("Enter the six-digit code from your email.", true);
+    return;
+  }
+  $("verify-code").disabled = true;
+  loginNotice("Verifying...");
+  try {
+    const resp = await fetch("/api/auth/verify-otp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ challenge_id: challengeId, code }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    resetToEmailStep();
+    showApp(data.email);
+  } catch (err) {
+    loginNotice(err.message, true);
+    $("otp-code").select();
+  } finally {
+    $("verify-code").disabled = false;
+  }
+}
+
+async function signOut() {
+  try {
+    await fetch("/api/auth/logout", { method: "POST" });
+  } catch {
+    // The cookie is cleared server-side; a failed call still returns to login.
+  }
+  resetToEmailStep();
+  showLogin("You are signed out.");
+}
+
+$("email-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  sendCode();
+});
+$("code-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  verifyCode();
+});
+$("change-email").addEventListener("click", () => {
+  resetToEmailStep();
+  loginNotice("");
+});
+$("resend-code").addEventListener("click", async () => {
+  $("resend-code").disabled = true;
+  try {
+    const data = await requestCode($("login-email").value.trim());
+    challengeId = data.challenge_id;
+    loginNotice(
+      data.dev_code
+        ? `Development mode: code ${data.dev_code}.`
+        : "A new code was sent and printed in the bridge console."
+    );
+    startResendCooldown(data.resend_after || 30);
+  } catch (err) {
+    loginNotice(err.message, true);
+    $("resend-code").disabled = false;
+  }
+});
+$("sign-out").addEventListener("click", signOut);
+$("otp-code").addEventListener("input", (e) => {
+  e.target.value = e.target.value.replace(/\D/g, "").slice(0, 6);
+});
+
+async function boot() {
+  try {
+    const resp = await fetch("/api/auth/session");
+    const session = await resp.json();
+    if (session.authenticated) showApp(session.email);
+    else showLogin("");
+  } catch {
+    showLogin("Could not reach the bridge. Is server.py running?");
+  }
+}
+
+boot();
 </script>
 </body>
 </html>

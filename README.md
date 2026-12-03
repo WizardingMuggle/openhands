@@ -15,6 +15,10 @@ frontend build step. Only the Python standard library is used.
 
 ## How it works
 
+0. Open the page and sign in with a one-time code: enter your email, press
+   **Send code**, then enter the six-digit code the bridge printed in its
+   terminal. The code is single use, valid for five minutes, and the resulting
+   session lasts 12 hours.
 1. Pick a task type, a git provider (GitHub or Azure DevOps), fill in the
    repository, an optional personal access token, and a base branch, then press
    the button. Press **Load branches** to pick the base branch from a list.
@@ -88,10 +92,32 @@ export GITHUB_TOKEN=...           # optional, needed for private GitHub repos
 export AZURE_DEVOPS_TOKEN=...     # optional, needed for Azure DevOps repos
 export NIGHTLY_PATROL='{"provider":"github","repo":"owner/name","hour":2}'
                                   # optional, schedules the nightly PR patrol (see below)
+export OTP_DEV_MODE=1             # optional: also show the login code on the page
 python3 server.py
 ```
 
-Open <http://localhost:8765> in your browser and press the button.
+Open <http://localhost:8765> in your browser, sign in with a one-time code, and
+press the button.
+
+### Signing in
+
+The bridge has no mail server, so it prints each login code to its own terminal:
+
+```
+[otp] login code for you@example.com: 711563 (valid for 5 min)
+```
+
+Copy that code into the page. Codes are single use, expire after five minutes,
+allow five wrong attempts, and cannot be requested more than once every 30
+seconds (at most five per ten minutes per email). Signing in creates an
+HttpOnly `ohb_session` cookie; `/api/run`, `/api/branches`, and `/api/status/*`
+return `401` until you have one, and **Sign out** clears it.
+
+For demos you can set `OTP_DEV_MODE=1` to have the page show the code too. Do
+not use that mode on a shared machine. Tuning knobs: `OTP_TTL_SECONDS` (code
+lifetime, default 300), `OTP_RESEND_COOLDOWN` (default 30),
+`OTP_MAX_PER_WINDOW` (default 5), `OTP_MAX_ATTEMPTS` (default 5), and
+`SESSION_TTL_SECONDS` (default 43200).
 
 - `OPENHANDS_API_KEY` authenticates the bridge to OpenHands Cloud.
 - `GITHUB_TOKEN` / `AZURE_DEVOPS_TOKEN` are forwarded to the agent sandbox so it
@@ -116,7 +142,27 @@ Open <http://localhost:8765> in your browser and press the button.
 ## Embedding in an existing web app
 
 If your app already has a frontend, skip `index.html` and call the bridge from
-your own button:
+your own button. The bridge expects a signed-in session cookie, so complete the
+one-time-code login first (or proxy these calls through your own authenticated
+server):
+
+```js
+const challenge = await (await fetch("http://localhost:8765/api/auth/request-otp", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ email: "you@example.com" }),
+})).json();  // { challenge_id, expires_in, resend_after }
+
+// Read the code from the bridge console, then exchange it for the cookie.
+await fetch("http://localhost:8765/api/auth/verify-otp", {
+  method: "POST",
+  credentials: "include",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ challenge_id: challenge.challenge_id, code: "711563" }),
+});
+```
+
+Then call the run endpoint as before:
 
 ```js
 const resp = await fetch("http://localhost:8765/api/run", {
@@ -157,9 +203,13 @@ If your app runs on a different origin, add a CORS header to the bridge or proxy
 
 | Method | Path                 | Purpose                                            |
 | ------ | -------------------- | -------------------------------------------------- |
-| POST   | `/api/run`           | Start a run. Body: `provider`, `repo`, `branch`, `token`, `task_type`, and per-task fields: `user_story` + `acceptance_criteria` (user_story, impact), `pr_url` + `acceptance_criteria` (pr_check), `dep_language` (deps), `max_prs` (pr_patrol). |
-| POST   | `/api/branches`      | List branches. Body: `provider`, `repo`, `token`.   |
-| GET    | `/api/status/{id}`   | Current status of a run, including `pr_url` and `summary` (agent's final report). |
+| POST   | `/api/auth/request-otp` | Start a login. Body: `email`. Returns `challenge_id`, `expires_in`, `resend_after`. |
+| POST   | `/api/auth/verify-otp`  | Exchange `challenge_id` + `code` for the session cookie. |
+| POST   | `/api/auth/logout`      | Clear the session cookie.                          |
+| GET    | `/api/auth/session`     | Whether the caller is signed in, plus `email`.     |
+| POST   | `/api/run`           | Start a run. Body: `provider`, `repo`, `branch`, `token`, `task_type`, and per-task fields: `user_story` + `acceptance_criteria` (user_story, impact), `pr_url` + `acceptance_criteria` (pr_check), `dep_language` (deps), `max_prs` (pr_patrol). Requires a session. |
+| POST   | `/api/branches`      | List branches. Body: `provider`, `repo`, `token`. Requires a session. |
+| GET    | `/api/status/{id}`   | Current status of a run, including `pr_url` and `summary` (agent's final report). Requires a session. |
 | GET    | `/api/health`        | Whether the API key is set and which provider tokens the server has. |
 
 ## Troubleshooting
@@ -186,7 +236,8 @@ with the python.org installer (in `/Applications/Python 3.x/`).
 
 - Each press starts one conversation, which creates a sandbox and costs money.
   The bridge does not retry on failure.
-- Run state is in memory; restarting the bridge clears it.
+- Run state and login state (codes and sessions) live in memory; restarting the
+  bridge clears them and signs everyone out.
 - While the sandbox is starting, the page shows the setup phase (for example
   `SETTING_UP_SKILLS`, `PREPARING_REPOSITORY`). If the sandbox cannot start, the
   bridge reports the reason right away instead of waiting for the 30 minute
@@ -210,3 +261,11 @@ with the python.org installer (in `/Applications/Python 3.x/`).
   the run only.
 - The events endpoint caps `limit` at 100, which is what the fallback uses.
 - The bridge binds to `127.0.0.1`, so it is only reachable from your machine.
+
+### Tests
+
+The login flow has a stdlib test suite:
+
+```bash
+python3 -m unittest -v test_auth
+```
